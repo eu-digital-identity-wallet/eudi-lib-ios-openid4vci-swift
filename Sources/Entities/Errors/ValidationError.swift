@@ -27,12 +27,14 @@ public enum ValidationError: Error, LocalizedError {
   case retryFailedAfterUseAttestationNonce
   case dpopRequired
   case dpopConstructorMissing
+  case dpopRequiredButNotIssued(tokenType: String?)
   case clientAttestationRequired(reason: String)
   case parRequired
   case stateMismatch(String, String)
   case issMismatch(expected: String, actual: String)
   case issParameterRequiredButMissing(expected: String)
   case networkError(NetworkFailure)
+  case issParameterNotSupported(issuer: String)
 
   public var errorDescription: String? {
     switch self {
@@ -58,6 +60,8 @@ public enum ValidationError: Error, LocalizedError {
       return "dpopRequired"
     case .dpopConstructorMissing:
       return "Token type is DPoP but no DPoP constructor or endpoint is available."
+    case .dpopRequiredButNotIssued(let tokenType):
+      return "dpopRequiredButNotIssued: DPoP is required but the Authorization Server issued a \(tokenType ?? "missing") token_type"
     case .clientAttestationRequired(let reason):
       return "Client attestation is required but could not be built: \(reason)"
     case .parRequired:
@@ -73,6 +77,8 @@ public enum ValidationError: Error, LocalizedError {
         ?? failure.underlying?.localizedDescription
         ?? "unknown"
       return ".networkError \(failure.stage) \(failure.url?.absoluteString ?? "-"): \(cause)"
+    case .issParameterNotSupported(let issuer):
+      return "issParameterNotSupported: wallet requires the `iss` authorization response parameter but authorization server \(issuer) does not advertise authorization_response_iss_parameter_supported"
     }
   }
 }

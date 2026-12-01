@@ -266,35 +266,24 @@ Given an ```Issuer``` use [Authorization Code Flow](https://openid.github.io/Ope
 ```swift
 import OpenID4VCI
 
-let parPlaced = await issuer.pushAuthorizationCodeRequest(
-  credentialOffer: offer
+let parPlaced = try await issuer.prepareAuthorizationRequest(
+  credentialOffer: offer,
+  additionalAuthorizationParameters: [:] // Add additional authorization parameters if needed
 )
 
-if case let .success(request) = parPlaced,
-   case let .par(parRequested) = request {
-      
-    let authorizationCode = ...
-    let issuanceAuthorization: IssuanceAuthorization = .authorizationCode(authorizationCode: authorizationCode)
-    let unAuthorized = await issuer.handleAuthorizationCode(
-        parRequested: request,
-        authorizationCode: issuanceAuthorization
-      )
-      
-    switch unAuthorized {
-      case .success(let request):
-        let authorizedRequest = await issuer.requestAccessToken(authorizationCode: request)
-        
-        if case let .success(authorized) = authorizedRequest,
-           case let .noProofRequired(token) = authorized {
-          print("\(token.accessToken)")
-        }
-        
-      case .failure:
-        throw ...
-      }
-    }
-    throw ...
-}
+// use parPlaced.authorizationCodeURL to get authorizationCode
+let authorizationCode = ... 
+
+let typedAuthorizationCode = try AuthorizationCode(value: authorizationCode)
+
+let authorized = try await issuer.authorizeWithAuthorizationCode(
+  serverState: parPlaced.state,
+  request: parPlaced,
+  authorizationCode: typedAuthorizationCode,
+  authorizationDetailsInTokenRequest: .doNotInclude,
+  grant: try offer.grants ?? .authorizationCode(try Grants.AuthorizationCode(authorizationServer: nil)),
+  issuerFromRedirect: iss.flatMap(URL.init(string:))
+)
 ```
 
 #### Authorize request via Pre-Authorization Code Flow
@@ -388,6 +377,7 @@ public struct OpenId4VCIConfig: Sendable {
   public let registrationCertificatePolicy: RegistrationCertificatePolicy?
   public let supportedGrants: SupportedGrants
   public let encryptionSupportConfig: EncryptionSupportConfig
+  public let authResponseIssChecking: AuthorizationResponseIssChecking
 }
 ```
 
@@ -409,6 +399,7 @@ public struct OpenId4VCIConfig: Sendable {
 
 - `supportedGrants`: The grant types supported by the wallet. Defaults to `.both`.
 - `encryptionSupportConfig`: Wallet-side configuration of credential request / response encryption: whether encrypted responses are required, which key families (EC / RSA), curve, key size, algorithms and content encryption methods the wallet is willing to use. See [Credential response encryption configuration](#credential-response-encryption-configuration). Defaults to `.default`.
+- `authResponseIssChecking`: Wallet's policy for validating the `iss` parameter of the authorization response. `.never` skips the check, `.ifSupported` requires `iss` and checks that it matches the authorization server's `issuer` when the server advertises `authorization_response_iss_parameter_supported`, `.required` additionally fails the issuance (with `ValidationError.issParameterNotSupported`) if the server does not advertise it. When enabled, pass the `iss` value of the redirect as `issuerFromRedirect` to `authorizeWithAuthorizationCode`. Defaults to `.never`.
 
 The DPoP constructor itself is passed as a parameter to `Issuer(...)` / `Issuer.make(...)`, not stored on `OpenId4VCIConfig`.
 
@@ -434,7 +425,7 @@ public struct EcConfig: Sendable {
 
 public struct RsaConfig: Sendable {
   public let rcaKeySize: Int                    // >= 2048, default 2048
-  public let supportedJWEAlgorithms: [JWEAlgorithm]   // subset of RSA1_5, RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
+  public let supportedJWEAlgorithms: [JWEAlgorithm]   // subset of RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
 }
 ```
 

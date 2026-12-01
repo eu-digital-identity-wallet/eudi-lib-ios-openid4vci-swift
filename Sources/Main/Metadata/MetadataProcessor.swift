@@ -107,6 +107,25 @@ private extension MetadataProcessor {
     )
   }
   
+  /// OpenID4VCI 1.0, Section 12.2.4: the `credential_issuer` parameter MUST be identical
+  /// to the Credential Issuer Identifier used to build the well-known URL, compared with a
+  /// simple string comparison and no normalization. Otherwise the metadata MUST NOT be used.
+  /// Applies to both unsigned (JSON) and signed (JWT) metadata. The payload's string is
+  /// compared, because `URL` parsing can alter it.
+  func validateCredentialIssuerIdentifier(
+    payload: Data,
+    expected issuerId: CredentialIssuerId
+  ) throws {
+    let expected = issuerId.url.absoluteString
+    let actual = try JSONDecoder().decode(CredentialIssuerClaim.self, from: payload).credentialIssuer
+    guard actual == expected else {
+      throw CredentialIssuerMetadataError.issuerMismatch(
+        expected: expected,
+        actual: actual
+      )
+    }
+  }
+  
   func handleJSONMetadata(
     data: Data,
     issuerId: CredentialIssuerId
@@ -117,21 +136,10 @@ private extension MetadataProcessor {
     } catch {
       throw CredentialIssuerMetadataError.nonParseableCredentialIssuerMetadata(cause: error)
     }
-    try validateCredentialIssuer(of: data, issuerId: issuerId)
+    try validateCredentialIssuerIdentifier(payload: data, expected: issuerId)
     return metadata
   }
-
-  /// OID4VCI §12.2.4: `credential_issuer` must be identical to the identifier used to build the
-  /// well-known URL, by simple string comparison with no normalization, otherwise the response
-  /// must not be used. The payload's string is compared, because `URL` parsing can alter it.
-  func validateCredentialIssuer(of payload: Data, issuerId: CredentialIssuerId) throws {
-    let actual = try JSONDecoder().decode(CredentialIssuerClaim.self, from: payload).credentialIssuer
-    let expected = issuerId.url.absoluteString
-    guard actual == expected else {
-      throw CredentialIssuerMetadataError.issuerMismatch(expected: expected, actual: actual)
-    }
-  }
-
+  
   
   func getIssuerTrust(for policy: IssuerMetadataPolicy) -> IssuerTrust? {
     switch policy {
@@ -178,7 +186,7 @@ private extension MetadataProcessor {
     let payloadData = verifiedJWS.payload.data()
     let metadata = try JSONDecoder().decode(CredentialIssuerMetadata.self, from: payloadData)
     try validateJWTClaims(jws: verifiedJWS, expectedSubject: issuerId.url.absoluteString)
-    try validateCredentialIssuer(of: payloadData, issuerId: issuerId)
+    try validateCredentialIssuerIdentifier(payload: payloadData, expected: issuerId)
 
     // Capture the verified WRPAC (base64 DER — the LEAF of the JWS `x5c`
     // header) and attach it to the metadata so it can be used later by WRPRC

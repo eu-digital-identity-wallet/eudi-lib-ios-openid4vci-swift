@@ -21,10 +21,14 @@ public protocol IssuerType: RefreshAccessToken {
   
   /// Initiates an authorization request using a credential offer.
   ///
-  /// - Parameter credentialOffer: The credential offer containing necessary details for authorization.
-  /// - Returns: A result containing either an `UnauthorizedRequest` if the request is successful or an `Error` otherwise.
+  /// - Parameters:
+  ///   - credentialOffer: The credential offer containing necessary details for authorization.
+  ///   - additionalAuthorizationParameters: custom OAuth/OpenID authorization request parameters to be included in the Authorization Request or Pushed Authorization Request (PAR) (optional)
+  /// - Returns: ``AuthorizationRequested`` with state denoting that the pushed authorization request has been placed successfully and response processed.
+  /// - Throws: An error if the ``AuthorizationRequested`` creation fails.
   func prepareAuthorizationRequest(
-    credentialOffer: CredentialOffer
+    credentialOffer: CredentialOffer,
+    additionalAuthorizationParameters: [String: String]?
   ) async throws -> AuthorizationRequested
   
   /// Authorizes a request using a pre-authorization code.
@@ -49,9 +53,9 @@ public protocol IssuerType: RefreshAccessToken {
   /// - Parameters:
   ///   - authorizationCode: The unauthorized request containing the authorization code.
   ///   - authorizationDetailsInTokenRequest: Additional authorization details for the token request.
-  ///   - issuerFromRedirect: The `iss` parameter received on the authorization response (RFC
-  ///     9207). MUST be provided when the AS advertised
-  ///     `authorization_response_iss_parameter_supported: true`.
+  ///   - issuerFromRedirect: The `iss` parameter received on the authorization response. MUST be provided when `OpenId4VCIConfig.authResponseIssChecking` is `.required`,
+  ///     or `.ifSupported` and the AS advertised `authorization_response_iss_parameter_supported: true`.
+  ///     Ignored when the policy is `.never`.
   /// - Returns: A result containing either an `AuthorizedRequest` if successful or an `Error` otherwise.
   func authorizeWithAuthorizationCode(
     serverState: String,
@@ -356,10 +360,12 @@ public actor Issuer: IssuerType {
   }
   
   public func prepareAuthorizationRequest(
-    credentialOffer: CredentialOffer
+    credentialOffer: CredentialOffer,
+    additionalAuthorizationParameters: [String: String]? = nil
   ) async throws -> AuthorizationRequested {
     try await authorizeIssuance.prepareAuthorizationRequest(
-      credentialOffer: credentialOffer
+      credentialOffer: credentialOffer,
+      additionalAuthorizationParameters: additionalAuthorizationParameters
     )
   }
   
@@ -391,7 +397,13 @@ public actor Issuer: IssuerType {
     if serverState != request.state {
       throw ValidationError.stateMismatch(serverState, request.state)
     }
-    
+
+    try Self.validateIssuer(
+      issuerFromRedirect,
+      for: request,
+      policy: config.authResponseIssChecking
+    )
+
     return try await authorizeIssuance.authorizeWithAuthorizationCode(
       grant: grant,
       request: request,
@@ -399,7 +411,44 @@ public actor Issuer: IssuerType {
       authorizationDetailsInTokenRequest: authorizationDetailsInTokenRequest
     )
   }
-  
+
+  /// Binds the authorization response to the authorization server the wallet
+  /// originally targeted, according to the wallet's `AuthorizationResponseIssChecking` policy.
+  /// Unless the policy is `.never`, the `iss` parameter is mandatory when `request.issParameterRequired`
+  /// is set, and whenever one is received it must match the expected issuer.
+  static func validateIssuer(
+    _ issuerFromRedirect: URL?,
+    for request: AuthorizationRequested,
+    policy: AuthorizationResponseIssChecking
+  ) throws {
+    if case .never = policy {
+      return
+    }
+
+    guard let issuerFromRedirect else {
+      if request.issParameterRequired {
+        throw ValidationError.issParameterRequiredButMissing(
+          expected: request.expectedIssuer?.absoluteString ?? "unknown"
+        )
+      }
+      return
+    }
+
+    guard let expectedIssuer = request.expectedIssuer else {
+      throw ValidationError.error(
+        reason: "Received `iss` parameter but authorization request has no expected issuer to validate against"
+      )
+    }
+
+    
+    if issuerFromRedirect.absoluteString != expectedIssuer.absoluteString {
+      throw ValidationError.issMismatch(
+        expected: expectedIssuer.absoluteString,
+        actual: issuerFromRedirect.absoluteString
+      )
+    }
+  }
+
   public func requestCredential(
     request: AuthorizedRequest,
     bindingKeys: [BindingKey],
@@ -636,6 +685,12 @@ internal extension Issuer {
     bindingKeys: [BindingKey],
     supportedCredential: CredentialSupported
   ) async throws -> (actualProofs: [Proof], dPopNonce: Nonce?) {
+    // Validate binding keys don't share cryptographic material early (OpenID4VCI §8)
+    // This check runs regardless of whether proofs are required by the issuer
+    if !bindingKeys.isEmpty {
+      try validateNoDuplicateBindingKeys(bindingKeys)
+    }
+
     let proofsRequired = proofsRequirement(credentialSupported: supportedCredential)
     switch proofsRequired {
     case .proofNotRequired:
@@ -684,14 +739,14 @@ internal extension Issuer {
     credentialSpec: CredentialSupported,
     bindingKeys: [BindingKey]
   ) async throws {
-    
+
     if let first = bindingKeys.first {
       let allSameCase = bindingKeys.allSatisfy { $0 == first }
       guard allSameCase else {
         throw CredentialIssuanceError.combinationOfBindingKeys
       }
     }
-    
+
     let keyAttestationRequirement = credentialSpec.proofTypesSupported?["jwt"]?.keyAttestationRequirement
     switch keyAttestationRequirement {
     case .required, .requiredNoConstraints:
@@ -730,6 +785,9 @@ internal extension Issuer {
     /// Resolve the attestation JWT once; if we have a function
     let attestationJwt = try await attestationFunction?(nonce)
 
+    /// For .jwtKeyAttestation keys, validate that different key indices are used
+    try validateNoDuplicateKeyAttestationIndices(eligibleKeys, attestationJwt: attestationJwt)
+
     /// Build proofs — propagate any construction error rather than dropping the key silently.
     var proofs: [Proof] = []
     for key in eligibleKeys {
@@ -743,6 +801,42 @@ internal extension Issuer {
       proofs.append(proof)
     }
     return proofs
+  }
+
+  /// Validates that no two binding keys share the same public key.
+  /// For `.jwt` keys, compares the JWK thumbprints.
+  private func validateNoDuplicateBindingKeys(_ bindingKeys: [BindingKey]) throws {
+    // Check for duplicate .jwt keys by comparing JWK thumbprints
+    var seenThumbprints = Set<String>()
+    for key in bindingKeys {
+      if let publicKey = key.publicKey,
+         let thumbprint = try? publicKey.thumbprint() {
+        if seenThumbprints.contains(thumbprint) {
+          throw CredentialIssuanceError.batchProofsShareBindingKey
+        }
+        seenThumbprints.insert(thumbprint)
+      }
+    }
+  }
+
+  /// Validates that `.jwtKeyAttestation` keys don't use the same key index,
+  /// which would mean they share the same underlying key from the attestation.
+  private func validateNoDuplicateKeyAttestationIndices(
+    _ bindingKeys: [BindingKey],
+    attestationJwt: KeyAttestationJWT?
+  ) throws {
+    // If no attestation, nothing to validate for key attestation indices
+    guard attestationJwt != nil else { return }
+
+    var seenIndices = Set<UInt>()
+    for key in bindingKeys {
+      if let keyIndex = key.keyAttestationIndex {
+        if seenIndices.contains(keyIndex) {
+          throw CredentialIssuanceError.batchProofsShareBindingKey
+        }
+        seenIndices.insert(keyIndex)
+      }
+    }
   }
   
   private func proofsRequirement(
@@ -1063,7 +1157,7 @@ public extension Issuer {
     dPopNonce: Nonce? = nil
   ) async throws -> AuthorizedRequest {
     if let refreshToken = authorizedRequest.refreshToken {
-        let (accessToken, newRefreshToken, _, _, timeStamp, _) = try await authorizer.refreshAccessToken(
+        let (accessToken, newRefreshToken, _, _, _, _) = try await authorizer.refreshAccessToken(
           clientId: clientId,
           refreshToken: refreshToken,
           dpopNonce: dPopNonce,
@@ -1072,7 +1166,7 @@ public extension Issuer {
         return authorizedRequest.replacing(
             accessToken: accessToken,
             refreshToken: newRefreshToken,
-            timeStamp: timeStamp?.asTimeInterval ?? .zero
+            timeStamp: Date().timeIntervalSinceReferenceDate
           )
     }
     
@@ -1085,7 +1179,7 @@ public extension Issuer {
     dPopNonce: Nonce?
   ) async throws -> AuthorizedRequest {
     if let refreshToken = authorizedRequest.refreshToken {
-      let (accessToken, refreshToken, _, _, timeStamp, _) = try await authorizer.refreshAccessToken(
+      let (accessToken, refreshToken, _, _, _, _) = try await authorizer.refreshAccessToken(
         client: client,
         refreshToken: refreshToken,
         dpopNonce: dPopNonce,
@@ -1094,7 +1188,7 @@ public extension Issuer {
       return authorizedRequest.replacing(
         accessToken: accessToken,
         refreshToken: refreshToken,
-        timeStamp: timeStamp?.asTimeInterval ?? .zero
+        timeStamp: Date().timeIntervalSinceReferenceDate
       )
     }
     return authorizedRequest

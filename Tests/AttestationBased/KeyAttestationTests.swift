@@ -152,7 +152,6 @@ class KeyAttestationTests: XCTestCase {
     let sdJwtVCpayload: IssuanceRequestPayload = .configurationBased(
       credentialConfigurationIdentifier: try .init(value: "eu.europa.ec.eudiw.pid_vc_sd_jwt")
     )
-    let spec = data.spec
     
     let keyBindingKey: BindingKey = .attestation(
       keyAttestationJWT: { nonce in
@@ -181,9 +180,8 @@ class KeyAttestationTests: XCTestCase {
           keyBindingKey
         ],
         requestPayload: sdJwtVCpayload,
-        responseEncryptionSpecProvider: { _ in
-          spec
-        })
+        // The mock issuer answers in plaintext, so the request asks for no response encryption.
+        responseEncryptionSpecProvider: { _ in nil })
       
         XCTAssert(true, "Success")
     } catch {
@@ -294,6 +292,73 @@ class KeyAttestationTests: XCTestCase {
     ))
 
     XCTAssert(true)
+  }
+
+  // MARK: - Duplicate Attested Keys Tests (OpenID4VCI §8)
+
+  /// Tests that a key attestation with duplicate keys in attested_keys is rejected.
+  /// OpenID4VCI §8 requires distinct cryptographic material for each credential in a batch.
+  func testKeyAttestationWithDuplicateAttestedKeysIsRejected() async throws {
+    // Given: Key attestation with the SAME key appearing twice in attested_keys
+    XCTAssertThrowsError(try KeyAttestationJWT(jws: try JWS(
+      header: .init(parameters: [
+        "alg": "ES256",
+        "typ": KeyAttestationJWT.keyAttestationJWTType
+      ]),
+      payload: .init([
+        "iat": Date().timeIntervalSince1970,
+        "attested_keys": [
+          data.publicKey.toDictionary(),  // First occurrence
+          data.publicKey.toDictionary()   // Duplicate - same key
+        ]
+      ].toThrowingJSONData()),
+      signer: .init(
+        signatureAlgorithm: .ES256,
+        key: data.privateKey
+      )!
+    ))) { error in
+      // Then: Should throw duplicateAttestedKeys error
+      if let error = error as? KeyAttestationError {
+        switch error {
+        case .duplicateAttestedKeys:
+          XCTAssert(true, "Correctly rejected duplicate attested keys")
+        default:
+          XCTFail("Expected duplicateAttestedKeys error, got \(error)")
+        }
+      } else {
+        XCTFail("Expected KeyAttestationError, got \(error)")
+      }
+    }
+  }
+
+  /// Tests that a key attestation with unique keys is accepted.
+  func testKeyAttestationWithUniqueAttestedKeysIsAccepted() async throws {
+    // Given: Two different keys
+    let secondPrivateKey = try KeyController.generateECDHPrivateKey()
+    let secondPublicKey = try KeyController.generateECDHPublicKey(from: secondPrivateKey)
+    let secondJWK = try ECPublicKey(publicKey: secondPublicKey)
+
+    // When: Key attestation with two DIFFERENT keys in attested_keys
+    let keyAttestation = try KeyAttestationJWT(jws: try JWS(
+      header: .init(parameters: [
+        "alg": "ES256",
+        "typ": KeyAttestationJWT.keyAttestationJWTType
+      ]),
+      payload: .init([
+        "iat": Date().timeIntervalSince1970,
+        "attested_keys": [
+          data.publicKey.toDictionary(),  // First key
+          secondJWK.toDictionary()        // Second key (different)
+        ]
+      ].toThrowingJSONData()),
+      signer: .init(
+        signatureAlgorithm: .ES256,
+        key: data.privateKey
+      )!
+    ))
+
+    // Then: Should succeed with both keys
+    XCTAssertEqual(keyAttestation.attestedKeys.count, 2, "Should have 2 attested keys")
   }
 
   // MARK: - TS3 v1.5 Algorithm Validation Tests
@@ -562,7 +627,6 @@ class KeyAttestationTests: XCTestCase {
   func testAttestationProofValidatedAgainstAttestationAlgsNotJwt() async throws {
     let offerOptional = await TestsConstants.createMockCredentialOfferAttestationOnly()
     let offer = try XCTUnwrap(offerOptional)
-    let spec = data.spec
     let issuer = try Issuer(
       authorizationServerMetadata: offer.authorizationServerMetadata,
       issuerMetadata: offer.credentialIssuerMetadata,
@@ -595,7 +659,8 @@ class KeyAttestationTests: XCTestCase {
         request: authorized,
         bindingKeys: [keyBindingKey],
         requestPayload: payload,
-        responseEncryptionSpecProvider: { _ in spec }
+        // The mock issuer answers in plaintext, so the request asks for no response encryption.
+        responseEncryptionSpecProvider: { _ in nil }
       )
     } catch {
       XCTFail("attestation proof was rejected by an attestation-only issuer (Bug#1): \(error.localizedDescription)")

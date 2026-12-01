@@ -54,10 +54,15 @@ class IssuanceAuthorizationTest: XCTestCase {
     // Then
     do {
     let parRequested: AuthorizationRequested = try await issuer.prepareAuthorizationRequest(
-      credentialOffer: offer
+      credentialOffer: offer,
+      additionalAuthorizationParameters: nil
     )
       let requestUrl = parRequested.authorizationCodeURL.url.queryParameters["request_uri"]
       XCTAssertNotNil(requestUrl)
+      XCTAssertEqual(
+        Set(parRequested.authorizationCodeURL.url.queryParameters.keys),
+        [AuthorizationCodeURL.PARAM_CLIENT_ID, AuthorizationCodeURL.PARAM_REQUEST_URI]
+      )
     } catch {
       XCTAssert(false, "parRequested failed")
     }
@@ -90,7 +95,8 @@ class IssuanceAuthorizationTest: XCTestCase {
     // Then
     do {
     _ = try await issuer.prepareAuthorizationRequest(
-      credentialOffer: offer
+      credentialOffer: offer,
+      additionalAuthorizationParameters: nil
     )
     
       XCTAssert(false, "Expected failure")

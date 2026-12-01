@@ -32,6 +32,7 @@ public enum CredentialIssuanceError: Error, LocalizedError {
   case responseEncryptionRequiresRequestEncryption
   case responseEncryptionRequiredByIssuerButSpecMissing
   case responseEncryptionRequiredByIssuerButPlaintextReceived
+  case responseEncryptionRequestedButPlaintextReceived
   case responseEncryptionRequiredByWalletButNotSupportedByIssuer
   case responseEncryptionRequiredByWalletButSpecMissing
   
@@ -61,6 +62,8 @@ public enum CredentialIssuanceError: Error, LocalizedError {
   case keyIndexOutOfBounds(index: UInt, available: Int)
   case missingKid
   case invalidKid(expected: String, actual: String)
+  case batchProofsShareBindingKey
+  case duplicateAttestedKeys
 
   public var errorDescription: String? {
     switch self {
@@ -96,6 +99,8 @@ public enum CredentialIssuanceError: Error, LocalizedError {
       return "Issuer requires response encryption but the wallet could not build a response encryption spec."
     case .responseEncryptionRequiredByIssuerButPlaintextReceived:
       return "Issuer advertises credential_response_encryption as required but returned a plaintext response."
+    case .responseEncryptionRequestedButPlaintextReceived:
+      return "The wallet asked for an encrypted credential response but the issuer returned a plaintext response."
     case .responseEncryptionRequiredByWalletButNotSupportedByIssuer:
       return "Wallet requires credential response encryption but the issuer does not support it."
     case .responseEncryptionRequiredByWalletButSpecMissing:
@@ -150,6 +155,10 @@ public enum CredentialIssuanceError: Error, LocalizedError {
       return "JWT proof header is missing 'kid' claim. It requires kid='0' for JWT proof with key attestation."
     case .invalidKid(let expected, let actual):
       return "JWT proof header 'kid' must be '\(expected)', found '\(actual)'."
+    case .batchProofsShareBindingKey:
+      return "Batch credential request contains proofs that share the same binding key. Each credential in a batch must use distinct cryptographic material (OpenID4VCI §8)."
+    case .duplicateAttestedKeys:
+      return "Key attestation contains duplicate keys in the attested_keys array. Each attested key must be unique."
     }
   }
 }

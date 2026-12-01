@@ -18,10 +18,14 @@ import Foundation
 protocol AuthorizeIssuanceType: Sendable {
   /// Initiates an authorization request using a credential offer.
   ///
-  /// - Parameter credentialOffer: The credential offer containing necessary details for authorization.
-  /// - Returns: A result containing either an `UnauthorizedRequest` if the request is successful or an `Error` otherwise.
+  /// - Parameters:
+  ///   - credentialOffer: The credential offer containing necessary details for authorization.
+  ///   - additionalAuthorizationParameters: custom OAuth/OpenID authorization request parameters to be included in the Authorization Request or Pushed Authorization Request (PAR) (optional)
+  /// - Returns: ``AuthorizationRequested`` with state denoting that the pushed authorization request has been placed successfully and response processed.
+  /// - Throws: An error if the ``AuthorizationRequested`` creation fails.
   func prepareAuthorizationRequest(
-    credentialOffer: CredentialOffer
+    credentialOffer: CredentialOffer,
+    additionalAuthorizationParameters: [String: String]?
   ) async throws -> AuthorizationRequested
   
   /// Authorizes a request using a pre-authorization code.
@@ -77,7 +81,8 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
   }
   
   func prepareAuthorizationRequest(
-    credentialOffer: CredentialOffer
+    credentialOffer: CredentialOffer,
+    additionalAuthorizationParameters: [String: String]?
   ) async throws -> AuthorizationRequested {
     
     let issuerState: String? = getIssuerState(from: credentialOffer)
@@ -97,7 +102,20 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
 
     let asMetadata = credentialOffer.authorizationServerMetadata
     let expectedIssuer = asMetadata.issuer.flatMap { URL(string: $0) }
-    let issRequired = asMetadata.authorizationResponseIssParameterSupported
+    let issSupported = asMetadata.authorizationResponseIssParameterSupported
+    let issRequired: Bool
+    switch config.authResponseIssChecking {
+    case .never:
+      issRequired = false
+    case .ifSupported:
+      issRequired = issSupported
+    case .required:
+      // Fail before the user is redirected to an AS that will never send `iss`.
+      guard issSupported else {
+        throw ValidationError.issParameterNotSupported(issuer: asMetadata.issuer ?? "unknown")
+      }
+      issRequired = true
+    }
 
     if authorizationServerSupportsPar {
       return try await handlePARAuthorization(
@@ -108,7 +126,8 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
         issuerState: issuerState,
         state: state,
         expectedIssuer: expectedIssuer,
-        issRequired: issRequired
+        issRequired: issRequired,
+        additionalAuthorizationParameters: additionalAuthorizationParameters
       )
 
     } else {
@@ -118,7 +137,8 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
         issuerState: issuerState,
         state: state,
         expectedIssuer: expectedIssuer,
-        issRequired: issRequired
+        issRequired: issRequired,
+        additionalAuthorizationParameters: additionalAuthorizationParameters
       )
     }
   }
@@ -170,7 +190,8 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
                 expiresIn: expiresIn?.asTimeInterval ?? .zero
               ),
               refreshToken: try .init(
-                refreshToken: refreshToken.refreshToken
+                refreshToken: refreshToken.refreshToken,
+                authorizationExpiresIn: refreshToken.authorizationExpiresIn
               ),
               credentialIdentifiers: identifiers,
               timeStamp: Date().timeIntervalSinceReferenceDate,
@@ -219,7 +240,8 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
         expiresIn: TimeInterval(response.expiresIn ?? .zero)
       ),
       refreshToken: try .init(
-        refreshToken: response.refreshToken.refreshToken
+        refreshToken: response.refreshToken.refreshToken,
+        authorizationExpiresIn: response.refreshToken.authorizationExpiresIn
       ),
       credentialIdentifiers: response.identifiers,
       timeStamp: Date().timeIntervalSinceReferenceDate,
@@ -277,7 +299,8 @@ private extension AuthorizeIssuance {
     issuerState: String?,
     state: String,
     expectedIssuer: URL?,
-    issRequired: Bool
+    issRequired: Bool,
+    additionalAuthorizationParameters: [String: String]? = nil
   ) async throws -> AuthorizationRequested {
       let resource: String? = issuerMetadata.authorizationServers.map { _ in
         credentialOffer.credentialIssuerIdentifier.url.absoluteString
@@ -298,7 +321,8 @@ private extension AuthorizeIssuance {
         resource: resource,
         dpopNonce: challenge?.dpopNonce,
         challenge: challenge?.challenge,
-        maxRetries: Constants.MAX_RETRIES
+        maxRetries: Constants.MAX_RETRIES,
+        additionalAuthorizationParameters: additionalAuthorizationParameters ?? [:]
       )
 
       return AuthorizationRequested(
@@ -321,7 +345,8 @@ private extension AuthorizeIssuance {
     issuerState: String?,
     state: String,
     expectedIssuer: URL?,
-    issRequired: Bool
+    issRequired: Bool,
+    additionalAuthorizationParameters: [String: String]? = nil
   ) async throws -> AuthorizationRequested {
       let result: (
         verifier: PKCEVerifier,
@@ -330,7 +355,8 @@ private extension AuthorizeIssuance {
         scopes: scopes,
         credentialConfigurationIdentifiers: credentialConfigurationIdentifiers,
         state: state,
-        issuerState: issuerState
+        issuerState: issuerState,
+        additionalAuthorizationParameters: additionalAuthorizationParameters ?? [:]
       )
 
       return AuthorizationRequested(
