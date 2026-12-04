@@ -1178,14 +1178,31 @@ extension Array where Element == AuthorizationDetail {
     encoder.outputFormatting = .sortedKeys
     
     do {
-      let jsonData = try encoder.encode(self)
-      if let jsonString = String(data: jsonData, encoding: .utf8) {
-        // URL encode the JSON string
-        if let urlEncoded = jsonString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-          return urlEncoded
-        }
-      }
+      let jsonData = try encoder.encode(self.map(OpenIdCredentialAuthorizationDetail.init))
+      // Return plain JSON. FormPost form-encodes every value when it builds
+      // the request body, so encoding here would encode it twice (#421).
+      return String(data: jsonData, encoding: .utf8)
     } catch {}
     return nil
+  }
+}
+
+/// Wire format of an `openid_credential` authorization detail
+/// (OpenID4VCI 1.0, section 5.1.1 and RFC 9396).
+private struct OpenIdCredentialAuthorizationDetail: Encodable {
+  let type: String
+  let credentialConfigurationId: String
+  let locations: [String]?
+
+  init(_ detail: AuthorizationDetail) {
+    type = detail.type.type
+    credentialConfigurationId = detail.credentialConfigurationId
+    locations = detail.locations.isEmpty ? nil : detail.locations
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case type
+    case credentialConfigurationId = "credential_configuration_id"
+    case locations
   }
 }
