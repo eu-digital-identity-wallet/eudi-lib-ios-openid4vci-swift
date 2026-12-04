@@ -38,23 +38,15 @@ public struct MetadataProcessor: MetadataProcessing {
       policy: policy
     )
     
-    let metadata: CredentialIssuerMetadata
     if isJWT {
-      metadata = try await handleJWTMetadata(
+      return try await handleJWTMetadata(
         data: rawResponse.data,
         policy: policy,
         issuerId: issuerId
       )
     } else {
-      metadata = try handleJSONMetadata(data: rawResponse.data)
+      return try handleJSONMetadata(data: rawResponse.data, issuerId: issuerId)
     }
-    
-    try validateCredentialIssuerIdentifier(
-      metadata: metadata,
-      expected: issuerId
-    )
-    
-    return metadata
   }
 }
 
@@ -118,13 +110,14 @@ private extension MetadataProcessor {
   /// OpenID4VCI 1.0, Section 12.2.4: the `credential_issuer` parameter MUST be identical
   /// to the Credential Issuer Identifier used to build the well-known URL, compared with a
   /// simple string comparison and no normalization. Otherwise the metadata MUST NOT be used.
-  /// Applies to both unsigned (JSON) and signed (JWT) metadata.
+  /// Applies to both unsigned (JSON) and signed (JWT) metadata. The payload's string is
+  /// compared, because `URL` parsing can alter it.
   func validateCredentialIssuerIdentifier(
-    metadata: CredentialIssuerMetadata,
+    payload: Data,
     expected issuerId: CredentialIssuerId
   ) throws {
     let expected = issuerId.url.absoluteString
-    let actual = metadata.credentialIssuerIdentifier.url.absoluteString
+    let actual = try JSONDecoder().decode(CredentialIssuerClaim.self, from: payload).credentialIssuer
     guard actual == expected else {
       throw CredentialIssuerMetadataError.issuerMismatch(
         expected: expected,
@@ -133,12 +126,18 @@ private extension MetadataProcessor {
     }
   }
   
-  func handleJSONMetadata(data: Data) throws -> CredentialIssuerMetadata {
+  func handleJSONMetadata(
+    data: Data,
+    issuerId: CredentialIssuerId
+  ) throws -> CredentialIssuerMetadata {
+    let metadata: CredentialIssuerMetadata
     do {
-      return try JSONDecoder().decode(CredentialIssuerMetadata.self, from: data)
+      metadata = try JSONDecoder().decode(CredentialIssuerMetadata.self, from: data)
     } catch {
       throw CredentialIssuerMetadataError.nonParseableCredentialIssuerMetadata(cause: error)
     }
+    try validateCredentialIssuerIdentifier(payload: data, expected: issuerId)
+    return metadata
   }
   
   
@@ -187,6 +186,7 @@ private extension MetadataProcessor {
     let payloadData = verifiedJWS.payload.data()
     let metadata = try JSONDecoder().decode(CredentialIssuerMetadata.self, from: payloadData)
     try validateJWTClaims(jws: verifiedJWS, expectedSubject: issuerId.url.absoluteString)
+    try validateCredentialIssuerIdentifier(payload: payloadData, expected: issuerId)
 
     // Capture the verified WRPAC (base64 DER — the LEAF of the JWS `x5c`
     // header) and attach it to the metadata so it can be used later by WRPRC
@@ -243,6 +243,15 @@ private extension MetadataProcessor {
         throw CredentialIssuerMetadataError.invalidSignedMetadata("JWT 'iat' is after 'exp'")
       }
     }
+  }
+}
+
+/// The `credential_issuer` of a metadata payload as sent, before it is parsed into a `URL`.
+private struct CredentialIssuerClaim: Decodable {
+  let credentialIssuer: String
+
+  private enum CodingKeys: String, CodingKey {
+    case credentialIssuer = "credential_issuer"
   }
 }
 
