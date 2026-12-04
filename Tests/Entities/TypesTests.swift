@@ -86,4 +86,14 @@ class TxCodeTests: XCTestCase {
       XCTAssertTrue(context.debugDescription.contains("TxCodeInputMode"))
     }
   }
+
+  func testTxCodeParsesEmptyObject() throws {
+    let json = "{}".data(using: .utf8)!
+
+    let txCode = try JSONDecoder().decode(TxCode.self, from: json)
+
+    XCTAssertEqual(txCode.inputMode, .numeric)
+    XCTAssertNil(txCode.length)
+    XCTAssertNil(txCode.description)
+  }
 }

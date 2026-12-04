@@ -153,9 +153,9 @@ internal actor AuthorizeIssuance: AuthorizeIssuanceType {
     switch authorizationCode {
     case .preAuthorizationCode(let authorisation, let txCode):
         if let transactionCode, let txCode {
-          if txCode.length != transactionCode.count {
+          if let length = txCode.length, length != transactionCode.count {
             throw ValidationError.error(
-              reason: "Expected transaction code length is \(txCode.length ?? 0) but code of length \(transactionCode.count) passed"
+              reason: "Expected transaction code length is \(length) but code of length \(transactionCode.count) passed"
             )
           }
         }
