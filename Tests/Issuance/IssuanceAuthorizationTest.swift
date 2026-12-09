@@ -291,6 +291,91 @@ class IssuanceAuthorizationTest: XCTestCase {
       XCTAssert(false, error.localizedDescription)
     }
   }
+
+  func testSuccessfulAuthorizationWithPreAuthorizationCodeFlowWhenTxCodeHasNoLength() async throws {
+
+    // Given
+    guard let offer = await TestsConstants.createMockPreAuthCredentialOffer() else {
+      XCTAssert(false, "Unable to resolve credential offer")
+      return
+    }
+
+    // When
+    let issuer = try Issuer(
+      authorizationServerMetadata: offer.authorizationServerMetadata,
+      issuerMetadata: offer.credentialIssuerMetadata,
+      config: config,
+      parPoster: Poster(
+        session: NetworkingThrowingMock()
+      ),
+      tokenPoster: Poster(
+        session: NetworkingMock(
+          path: "access_token_request_response_no_proof",
+          extension: "json"
+        )
+      ),
+      dpopConstructor: dpopConstructor(
+        algorithms: offer.authorizationServerMetadata.dpopSigningAlgValuesSupported
+      )
+    )
+
+    do {
+      _ = try await issuer.authorizeWithPreAuthorizationCode(
+        credentialOffer: offer,
+        authorizationCode: try .init(
+          preAuthorizationCode: "1234-1234",
+          txCode: .init(inputMode: .numeric, length: nil, description: nil)
+        ),
+        client: attestionClient,
+        transactionCode: "12345"
+      )
+    } catch {
+      XCTFail(error.localizedDescription)
+    }
+  }
+
+  func testAuthorizationWithPreAuthorizationCodeFlowFailsWhenTxCodeLengthDiffers() async throws {
+
+    // Given
+    guard let offer = await TestsConstants.createMockPreAuthCredentialOffer() else {
+      XCTAssert(false, "Unable to resolve credential offer")
+      return
+    }
+
+    // When
+    let issuer = try Issuer(
+      authorizationServerMetadata: offer.authorizationServerMetadata,
+      issuerMetadata: offer.credentialIssuerMetadata,
+      config: config,
+      parPoster: Poster(
+        session: NetworkingThrowingMock()
+      ),
+      tokenPoster: Poster(
+        session: NetworkingMock(
+          path: "access_token_request_response_no_proof",
+          extension: "json"
+        )
+      ),
+      dpopConstructor: dpopConstructor(
+        algorithms: offer.authorizationServerMetadata.dpopSigningAlgValuesSupported
+      )
+    )
+
+    do {
+      _ = try await issuer.authorizeWithPreAuthorizationCode(
+        credentialOffer: offer,
+        authorizationCode: try .init(
+          preAuthorizationCode: "1234-1234",
+          txCode: .init(inputMode: .numeric, length: 4, description: nil)
+        ),
+        client: attestionClient,
+        transactionCode: "12345"
+      )
+      XCTFail("Expected a transaction code length error")
+    } catch ValidationError.error(let reason) {
+      XCTAssertEqual(reason, "Expected transaction code length is 4 but code of length 5 passed")
+    }
+  }
   
   func testThirdPartyIssuerSuccessfulAuthorizationWithPreAuthorizationCodeFlow() async throws {
     
