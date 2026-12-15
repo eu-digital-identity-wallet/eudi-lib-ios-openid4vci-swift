@@ -22,14 +22,16 @@ import XCTest
 private struct StatusNetworking: Networking {
   let statusCode: Int
   let body: Data
+  let headers: [String: String]?
 
-  init(statusCode: Int, body: String = "{\"error\":\"unauthorized\"}") {
+  init(statusCode: Int, body: String = "{\"error\":\"unauthorized\"}", headers: [String: String]? = nil) {
     self.statusCode = statusCode
     self.body = Data(body.utf8)
+    self.headers = headers
   }
 
   func data(from url: URL) async throws -> (Data, URLResponse) {
-    let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+    let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: headers)!
     return (body, response)
   }
 
@@ -166,6 +168,54 @@ final class NetworkFailureTests: XCTestCase {
       return XCTFail("Expected networkError, got \(result)")
     }
     XCTAssertEqual((underlying as? URLError)?.code, .timedOut)
+  }
+
+  func testPost_When429WithJsonBody_ReturnsTooManyRequestsWithRetryAfter() async {
+    let poster = Poster(session: StatusNetworking(statusCode: 429, headers: ["Retry-After": "120"]))
+
+    let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+    guard case .failure(PostError.tooManyRequests(let failedUrl, let retryAfter, let body)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(failedUrl, url)
+    XCTAssertEqual(retryAfter, 120)
+    XCTAssertEqual(body.map { String(decoding: $0, as: UTF8.self) }, issuerBody)
+  }
+
+  func testPost_When429WithPlainBodyAndNoHeader_ReturnsTooManyRequestsWithoutRetryAfter() async {
+    let poster = Poster(session: StatusNetworking(statusCode: 429, body: "local_rate_limited"))
+
+    let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+    guard case .failure(PostError.tooManyRequests(_, let retryAfter, _)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertNil(retryAfter)
+  }
+
+  func testPost_When429WithLowercasePaddedHeader_ReadsRetryAfter() async {
+    let poster = Poster(session: StatusNetworking(statusCode: 429, headers: ["retry-after": " 30 "]))
+
+    let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+    guard case .failure(PostError.tooManyRequests(_, let retryAfter, _)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(retryAfter, 30)
+  }
+
+  func testPost_When429WithHttpDateOrInvalidRetryAfter_ReturnsNilRetryAfter() async {
+    for value in ["Wed, 21 Oct 2026 07:28:00 GMT", "inf", "-5"] {
+      let poster = Poster(session: StatusNetworking(statusCode: 429, headers: ["Retry-After": value]))
+
+      let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+      guard case .failure(PostError.tooManyRequests(_, let retryAfter, _)) = result else {
+        return XCTFail("Expected tooManyRequests for \(value), got \(result)")
+      }
+      XCTAssertNil(retryAfter, "Retry-After \(value) must be ignored")
+    }
   }
 
   // MARK: - NetworkFailure
