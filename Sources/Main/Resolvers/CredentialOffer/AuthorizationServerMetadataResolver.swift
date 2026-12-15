@@ -156,7 +156,7 @@ public actor AuthorizationServerMetadataResolver: AuthorizationServerMetadataRes
 
   private static func networkFailure(url: URL, fetchError: FetchError) -> NetworkFailure? {
     switch fetchError {
-    case .networkError:
+    case .networkError, .tooManyRequests:
       return NetworkFailure(stage: .GET, url: url, fetchError: fetchError)
     case .invalidStatusCode(_, let code, _) where code != HTTPStatusCode.notFound: // 404 is not an error in this case
       return NetworkFailure(stage: .GET, url: url, fetchError: fetchError)

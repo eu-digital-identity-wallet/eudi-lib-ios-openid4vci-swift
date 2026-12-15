@@ -62,6 +62,9 @@ public struct RawDataFetcher: RawDataFetching {
       let httpResponse = response as? HTTPURLResponse
       let statusCode = httpResponse?.statusCode ?? 0
       
+      if statusCode == HTTPStatusCode.tooManyRequests {
+        throw FetchError.tooManyRequests(url, retryAfter: httpResponse?.retryAfterSeconds, data)
+      }
       if !statusCode.isWithinRange(HTTPStatusCode.ok...HTTPStatusCode.imUsed) {
         throw FetchError.invalidStatusCode(url, statusCode, data)
       }

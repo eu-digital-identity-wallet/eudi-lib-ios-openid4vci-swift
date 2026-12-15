@@ -41,7 +41,7 @@ public enum PostError: LocalizedError {
   case useAttestationNonce(Nonce)
   case requestError(Int, Error)
   case invalidStatusCode(URL?, Int, Data?)
-  /// The server answered 429. `retryAfter` is the Retry-After header in seconds (delta-seconds form only).
+  /// The server answered 429. `retryAfter` is the Retry-After header as delta-seconds; an HTTP-date is converted.
   case tooManyRequests(URL?, retryAfter: TimeInterval?, Data?)
 
   /**
@@ -129,7 +129,7 @@ public struct Poster: PostingType {
         .flatMap { $0.isEmpty ? nil : Nonce(value: $0) }
 
       if statusCode == HTTPStatusCode.tooManyRequests {
-        return .failure(PostError.tooManyRequests(request.url, retryAfter: headers.retryAfterSeconds, data))
+        return .failure(PostError.tooManyRequests(request.url, retryAfter: httpResponse?.retryAfterSeconds, data))
       }
 
       if statusCode >= HTTPStatusCode.badRequest && statusCode < HTTPStatusCode.internalServerError {
@@ -218,14 +218,5 @@ public struct Poster: PostingType {
     } catch {
       return .failure(.networkError(error))
     }
-  }
-}
-
-private extension Dictionary where Key == AnyHashable, Value == Any {
-  /// Retry-After in RFC 9110 delta-seconds form; the HTTP-date form and invalid values yield nil.
-  var retryAfterSeconds: TimeInterval? {
-    (value(forCaseInsensitiveKey: "Retry-After") as? String)
-      .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
-      .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
   }
 }

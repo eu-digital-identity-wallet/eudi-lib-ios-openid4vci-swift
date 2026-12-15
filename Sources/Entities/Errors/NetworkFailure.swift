@@ -27,19 +27,22 @@ public struct NetworkFailure: Error, Equatable, Sendable {
   public let statusCode: Int?
   public let responseBody: Data?
   public let underlying: (any Error)?
+  public let retryAfter: TimeInterval?
 
   public init(
     stage: FailureMethod,
     url: URL?,
     statusCode: Int? = nil,
     responseBody: Data? = nil,
-    underlying: (any Error)? = nil
+    underlying: (any Error)? = nil,
+    retryAfter: TimeInterval? = nil
   ) {
     self.stage = stage
     self.url = url
     self.statusCode = statusCode
     self.responseBody = responseBody
     self.underlying = underlying
+    self.retryAfter = retryAfter
   }
 
   public var urlError: URLError? {
@@ -56,6 +59,7 @@ public struct NetworkFailure: Error, Equatable, Sendable {
     return lhs.stage == rhs.stage
       && lhs.url == rhs.url
       && lhs.statusCode == rhs.statusCode
+      && lhs.retryAfter == rhs.retryAfter
       && lhsError?.domain == rhsError?.domain
       && lhsError?.code == rhsError?.code
   }
@@ -69,6 +73,14 @@ extension NetworkFailure {
       self.init(stage: stage, url: url, underlying: error)
     case .invalidStatusCode(let failedUrl, let code, let body):
       self.init(stage: stage, url: failedUrl, statusCode: code, responseBody: body)
+    case .tooManyRequests(let failedUrl, let retryAfter, let body):
+      self.init(
+        stage: stage,
+        url: failedUrl,
+        statusCode: HTTPStatusCode.tooManyRequests,
+        responseBody: body,
+        retryAfter: retryAfter
+      )
     default:
       self.init(stage: stage, url: url, underlying: fetchError)
     }
@@ -82,6 +94,14 @@ extension NetworkFailure {
       self.init(stage: stage, url: url, statusCode: code, underlying: error)
     case .invalidStatusCode(let failedUrl, let code, let body):
       self.init(stage: stage, url: failedUrl ?? url, statusCode: code, responseBody: body)
+    case .tooManyRequests(let failedUrl, let retryAfter, let body):
+      self.init(
+        stage: stage,
+        url: failedUrl ?? url,
+        statusCode: HTTPStatusCode.tooManyRequests,
+        responseBody: body,
+        retryAfter: retryAfter
+      )
     default:
       self.init(stage: stage, url: url, underlying: postError)
     }
@@ -92,7 +112,7 @@ extension FetchError {
 
   var isNetworkFailure: Bool {
     switch self {
-    case .networkError, .invalidStatusCode:
+    case .networkError, .invalidStatusCode, .tooManyRequests:
       return true
     default:
       return false

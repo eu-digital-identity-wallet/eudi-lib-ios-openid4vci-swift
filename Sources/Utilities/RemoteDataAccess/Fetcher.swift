@@ -21,6 +21,8 @@ public enum FetchError: LocalizedError {
   case invalidResponse
   case decodingError(Error)
   case invalidStatusCode(URL, Int, Data?)
+  /// The server answered 429. `retryAfter` is the Retry-After header as delta-seconds; an HTTP-date is converted.
+  case tooManyRequests(URL, retryAfter: TimeInterval?, Data?)
 
   /**
    Provides a localized description of the fetch error.
@@ -39,6 +41,8 @@ public enum FetchError: LocalizedError {
       return ".decodingError \(error.localizedDescription)"
     case .invalidStatusCode(let url, let code, _):
       return ".invalidStatusCode \(code) \(url)"
+    case .tooManyRequests(let url, let retryAfter, _):
+      return ".tooManyRequests \(url) retry after \(retryAfter.map { "\($0)s" } ?? "-")"
     }
   }
 }
@@ -114,6 +118,9 @@ public struct Fetcher<Element: Decodable>: Fetching {
       let (data, response) = try await self.session.data(from: url)
 
       let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+      if statusCode == HTTPStatusCode.tooManyRequests {
+        throw FetchError.tooManyRequests(url, retryAfter: (response as? HTTPURLResponse)?.retryAfterSeconds, data)
+      }
       if !statusCode.isWithinRange(HTTPStatusCode.ok...HTTPStatusCode.imUsed) {
         throw FetchError.invalidStatusCode(url, statusCode, data)
       }
@@ -138,6 +145,9 @@ public struct Fetcher<Element: Decodable>: Fetching {
       let (data, response) = try await self.session.data(from: url)
       
       let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+      if statusCode == HTTPStatusCode.tooManyRequests {
+        throw FetchError.tooManyRequests(url, retryAfter: (response as? HTTPURLResponse)?.retryAfterSeconds, data)
+      }
       if !statusCode.isWithinRange(HTTPStatusCode.ok...HTTPStatusCode.imUsed) {
         throw FetchError.invalidStatusCode(url, statusCode, data)
       }

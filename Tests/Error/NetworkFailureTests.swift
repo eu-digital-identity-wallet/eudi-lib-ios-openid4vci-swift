@@ -62,7 +62,7 @@ final class NetworkFailureTests: XCTestCase {
   // MARK: - Fetcher
 
   func testFetch_WhenNon2xx_ReturnsInvalidStatusCodeNotDecodingError() async {
-    let fetcher = Fetcher<[String: String]>(session: StatusNetworking(statusCode: 429))
+    let fetcher = Fetcher<[String: String]>(session: StatusNetworking(statusCode: 503))
 
     let result = await fetcher.fetch(url: url)
 
@@ -70,7 +70,7 @@ final class NetworkFailureTests: XCTestCase {
       return XCTFail("Expected invalidStatusCode, got \(result)")
     }
     XCTAssertEqual(failedUrl, url)
-    XCTAssertEqual(code, 429)
+    XCTAssertEqual(code, 503)
     XCTAssertEqual(body.map { String(decoding: $0, as: UTF8.self) }, issuerBody)
   }
 
@@ -118,10 +118,38 @@ final class NetworkFailureTests: XCTestCase {
     XCTAssertEqual(error.errorDescription, ".invalidStatusCode 404 \(url)")
   }
 
+  func testFetch_When429_ReturnsTooManyRequestsWithRetryAfter() async {
+    let fetcher = Fetcher<[String: String]>(session: StatusNetworking(statusCode: 429, headers: ["Retry-After": "120"]))
+
+    let result = await fetcher.fetch(url: url)
+
+    guard case .failure(.tooManyRequests(let failedUrl, let retryAfter, let body)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(failedUrl, url)
+    XCTAssertEqual(retryAfter, 120)
+    XCTAssertEqual(body.map { String(decoding: $0, as: UTF8.self) }, issuerBody)
+  }
+
+  func testFetchString_When429WithHttpDate_ThrowsTooManyRequestsWithDelta() async {
+    let headers = ["Date": "Tue, 15 Dec 2026 10:00:00 GMT", "Retry-After": "Tue, 15 Dec 2026 10:01:00 GMT"]
+    let fetcher = Fetcher<String>(session: StatusNetworking(statusCode: 429, headers: headers))
+
+    do {
+      _ = try await fetcher.fetchString(url: url)
+      XCTFail("Expected FetchError")
+    } catch FetchError.tooManyRequests(let failedUrl, let retryAfter, _) {
+      XCTAssertEqual(failedUrl, url)
+      XCTAssertEqual(retryAfter, 60)
+    } catch {
+      XCTFail("Expected tooManyRequests, got \(error)")
+    }
+  }
+
   // MARK: - RawDataFetcher
 
   func testFetchRaw_WhenNon2xx_ReturnsInvalidStatusCodeNotNetworkError() async {
-    let fetcher = RawDataFetcher(session: StatusNetworking(statusCode: 429))
+    let fetcher = RawDataFetcher(session: StatusNetworking(statusCode: 503))
 
     let result = await fetcher.fetchRawWithHeaders(url: url, additionalHeaders: [:])
 
@@ -129,7 +157,7 @@ final class NetworkFailureTests: XCTestCase {
       return XCTFail("Expected invalidStatusCode, got \(result)")
     }
     XCTAssertEqual(failedUrl, url)
-    XCTAssertEqual(code, 429)
+    XCTAssertEqual(code, 503)
     XCTAssertEqual(body.map { String(decoding: $0, as: UTF8.self) }, issuerBody)
   }
 
@@ -142,6 +170,18 @@ final class NetworkFailureTests: XCTestCase {
       return XCTFail("Expected networkError, got \(result)")
     }
     XCTAssertEqual((underlying as? URLError)?.code, .notConnectedToInternet)
+  }
+
+  func testFetchRaw_When429_ReturnsTooManyRequestsWithRetryAfter() async {
+    let fetcher = RawDataFetcher(session: StatusNetworking(statusCode: 429, headers: ["Retry-After": "45"]))
+
+    let result = await fetcher.fetchRawWithHeaders(url: url, additionalHeaders: [:])
+
+    guard case .failure(.tooManyRequests(let failedUrl, let retryAfter, _)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(failedUrl, url)
+    XCTAssertEqual(retryAfter, 45)
   }
 
   // MARK: - Poster
@@ -205,8 +245,8 @@ final class NetworkFailureTests: XCTestCase {
     XCTAssertEqual(retryAfter, 30)
   }
 
-  func testPost_When429WithHttpDateOrInvalidRetryAfter_ReturnsNilRetryAfter() async {
-    for value in ["Wed, 21 Oct 2026 07:28:00 GMT", "inf", "-5"] {
+  func testPost_When429WithInvalidRetryAfter_ReturnsNilRetryAfter() async {
+    for value in ["inf", "-5", "1e3", "soon", "Tue, 15 Dec 2026 10:00:00 UTC"] {
       let poster = Poster(session: StatusNetworking(statusCode: 429, headers: ["Retry-After": value]))
 
       let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
@@ -216,6 +256,46 @@ final class NetworkFailureTests: XCTestCase {
       }
       XCTAssertNil(retryAfter, "Retry-After \(value) must be ignored")
     }
+  }
+
+  func testPost_When429WithHttpDate_MeasuresAgainstDateHeader() async {
+    let headers = ["Date": "Tue, 15 Dec 2026 10:00:00 GMT", "Retry-After": "Tue, 15 Dec 2026 10:02:00 GMT"]
+    let poster = Poster(session: StatusNetworking(statusCode: 429, headers: headers))
+
+    let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+    guard case .failure(PostError.tooManyRequests(_, let retryAfter, _)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(retryAfter, 120)
+  }
+
+  func testPost_When429WithPastHttpDate_ReturnsZero() async {
+    let headers = ["Date": "Tue, 15 Dec 2026 10:00:00 GMT", "Retry-After": "Tue, 15 Dec 2026 09:59:00 GMT"]
+    let poster = Poster(session: StatusNetworking(statusCode: 429, headers: headers))
+
+    let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+    guard case .failure(PostError.tooManyRequests(_, let retryAfter, _)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(retryAfter, 0)
+  }
+
+  func testPost_When429WithHttpDateAndNoDateHeader_MeasuresAgainstDeviceClock() async {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(identifier: "GMT")
+    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    let retryAt = formatter.string(from: Date().addingTimeInterval(300))
+    let poster = Poster(session: StatusNetworking(statusCode: 429, headers: ["Retry-After": retryAt]))
+
+    let result: Result<ResponseWithHeaders<[String: String]>, Error> = await poster.post(request: URLRequest(url: url))
+
+    guard case .failure(PostError.tooManyRequests(_, let retryAfter, _)) = result else {
+      return XCTFail("Expected tooManyRequests, got \(result)")
+    }
+    XCTAssertEqual(retryAfter ?? -1, 300, accuracy: 5)
   }
 
   // MARK: - NetworkFailure
@@ -232,6 +312,25 @@ final class NetworkFailureTests: XCTestCase {
     XCTAssertEqual(failure.responseBody, body)
     XCTAssertTrue(failure.isServerResponse)
     XCTAssertNil(failure.urlError)
+  }
+
+  func testNetworkFailure_FromFetchTooManyRequests_KeepsStatusAndRetryAfter() {
+    let body = Data("busy".utf8)
+
+    let failure = NetworkFailure(stage: .GET, url: url, fetchError: .tooManyRequests(url, retryAfter: 120, body))
+
+    XCTAssertEqual(failure.url, url)
+    XCTAssertEqual(failure.statusCode, 429)
+    XCTAssertEqual(failure.retryAfter, 120)
+    XCTAssertEqual(failure.responseBody, body)
+  }
+
+  func testNetworkFailure_FromPostTooManyRequests_KeepsStatusAndRetryAfter() {
+    let failure = NetworkFailure(stage: .POST, url: url, postError: .tooManyRequests(nil, retryAfter: 30, nil))
+
+    XCTAssertEqual(failure.url, url)
+    XCTAssertEqual(failure.statusCode, 429)
+    XCTAssertEqual(failure.retryAfter, 30)
   }
 
   func testNetworkFailure_FromFetchNetworkError_ExposesURLError() {
@@ -298,7 +397,9 @@ final class NetworkFailureTests: XCTestCase {
   func testResolveOffer_WhenIssuerMetadataIsRateLimited_FailsWithNetworkErrorCarryingStatus() async {
     let resolver = CredentialOfferRequestResolver(
       fetcher: offerFetcher(),
-      credentialIssuerMetadataResolver: makeIssuerMetadataResolver(session: StatusNetworking(statusCode: 429)),
+      credentialIssuerMetadataResolver: makeIssuerMetadataResolver(
+        session: StatusNetworking(statusCode: 429, headers: ["Retry-After": "120"])
+      ),
       authorizationServerMetadataResolver: makeAuthorizationServerResolver(
         oauth: StatusNetworking(statusCode: 404),
         oidc: oidcMetadataSession()
@@ -311,6 +412,7 @@ final class NetworkFailureTests: XCTestCase {
     XCTAssertEqual(failure?.stage, .GET)
     XCTAssertEqual(failure?.url, issuerWellKnownURL)
     XCTAssertEqual(failure?.statusCode, 429)
+    XCTAssertEqual(failure?.retryAfter, 120)
     XCTAssertEqual(failure?.responseBody.map { String(decoding: $0, as: UTF8.self) }, issuerBody)
   }
 
@@ -358,7 +460,7 @@ final class NetworkFailureTests: XCTestCase {
       fetcher: offerFetcher(),
       credentialIssuerMetadataResolver: makeIssuerMetadataResolver(session: issuerMetadataSession()),
       authorizationServerMetadataResolver: makeAuthorizationServerResolver(
-        oauth: StatusNetworking(statusCode: 429),
+        oauth: StatusNetworking(statusCode: 429, headers: ["Retry-After": "30"]),
         oidc: StatusNetworking(statusCode: 404)
       )
     )
@@ -368,6 +470,7 @@ final class NetworkFailureTests: XCTestCase {
     let failure = networkFailure(from: result)
     XCTAssertEqual(failure?.url?.pathComponents.contains("oauth-authorization-server"), true)
     XCTAssertEqual(failure?.statusCode, 429)
+    XCTAssertEqual(failure?.retryAfter, 30)
   }
 
   func testResolveOffer_WhenNoDiscoveryFlavourExists_KeepsValidationError() async {
