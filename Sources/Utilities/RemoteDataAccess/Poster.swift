@@ -41,6 +41,8 @@ public enum PostError: LocalizedError {
   case useAttestationNonce(Nonce)
   case requestError(Int, Error)
   case invalidStatusCode(URL?, Int, Data?)
+  /// The server answered 429. `retryAfter` is the Retry-After header as delta-seconds; an HTTP-date is converted.
+  case tooManyRequests(URL?, retryAfter: TimeInterval?, Data?)
 
   /**
    Provides a localized description of the post error.
@@ -65,6 +67,8 @@ public enum PostError: LocalizedError {
       return "Use attestation Nonce error: \(nonce)"
     case .requestError(let statusCode, let error):
       return "Request error: \(statusCode) \(error.localizedDescription)"
+    case .tooManyRequests(let url, let retryAfter, _):
+      return "Too many requests \(url?.absoluteString ?? "-") retry after \(retryAfter.map { "\($0)s" } ?? "-")"
     }
   }
 }
@@ -123,7 +127,11 @@ public struct Poster: PostingType {
       let headers = httpResponse?.allHeaderFields ?? [:]
       let attestationChallenge = (headers.value(forCaseInsensitiveKey: Constants.OAUTH_CLIENT_ATTESTATION_CHALLENGE) as? String)
         .flatMap { $0.isEmpty ? nil : Nonce(value: $0) }
-      
+
+      if statusCode == HTTPStatusCode.tooManyRequests {
+        return .failure(PostError.tooManyRequests(request.url, retryAfter: httpResponse?.retryAfterSeconds, data))
+      }
+
       if statusCode >= HTTPStatusCode.badRequest && statusCode < HTTPStatusCode.internalServerError {
         if let httpResponse,
            httpResponse.containsDpopError(),
