@@ -703,11 +703,12 @@ internal extension Issuer {
         bindingKeys: bindingKeys
       )
       
+      let omitIss = Self.omitIss(grantType: authorizedRequest.grantType, client: config.client)
       let proofs = try await calculateProofs(
         bindingKeys: bindingKeys,
         supportedCredential: supportedCredential,
-        omitIss: Self.omitIss(grantType: authorizedRequest.grantType, client: config.client),
-        clientId: config.client.attested?.id,
+        omitIss: omitIss,
+        clientId: omitIss ? nil : config.client.id,
         nonce: cNonce?.nonce.cNonce
       )
       switch proofs.count {

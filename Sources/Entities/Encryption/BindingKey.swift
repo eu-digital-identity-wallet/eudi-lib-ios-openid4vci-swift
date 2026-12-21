@@ -59,7 +59,7 @@ public extension BindingKey {
     }
   }
 
-  /// - Parameter clientId: The id of an attested client. When set, it is used as the proof's `iss`
+  /// - Parameter clientId: The id of the client making the request. When set, it is used as the proof's `iss`
   ///   ahead of the binding key's `issuer`, since OID4VCI Appendix F.1 requires `iss` to be the `client_id`.
   func toSupportedProof(
     issuanceRequester: IssuanceRequesterType,
