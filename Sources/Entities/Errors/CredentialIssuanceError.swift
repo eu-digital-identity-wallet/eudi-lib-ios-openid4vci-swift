@@ -49,6 +49,7 @@ public enum CredentialIssuanceError: Error, LocalizedError {
   case unsupportedCredentialFormat
   case invalidEncryptionParameters
   case invalidProof(errorDescription: String?)
+  case invalidNonce(errorDescription: String?)
   case deferredCredentialIssuancePending(interval: TimeInterval?)
   case notificationFailed(reason: String)
   case proofTypeKeyAttestationRequired
@@ -71,6 +72,8 @@ public enum CredentialIssuanceError: Error, LocalizedError {
         .accessTokenRequestFailed(_, let errorDescription),
         .invalidProof(let errorDescription):
       return errorDescription
+    case .invalidNonce(let errorDescription):
+      return errorDescription ?? "The proof uses an invalid c_nonce"
     case .requestFailed(let code, let error, let errorDescription):
       return "Issuance request failed with code: \(code). Error: \(error). \(errorDescription ?? "N/A")"
     case .responseUnparsable(let details):
