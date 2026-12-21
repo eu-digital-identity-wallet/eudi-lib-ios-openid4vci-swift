@@ -300,25 +300,48 @@ let payload: IssuanceRequestPayload = .configurationBased(
   credentialConfigurationIdentifier: ...
 )
 
-let requestOutcome = try await issuer.requestCredential(
+let submitted = try await issuer.requestCredential(
     request: ...,
-    bindingKeys: ..., // SigningKeyProxy array
+    bindingKeys: ..., // BindingKey array
     requestPayload: payload
 )
 
-switch requestOutcome {
-    case .success(let request):
-      switch request {
-      case .success(let response):
-        ...
-      case .invalidProof:
-        ...
-      case .failed(let error):
-        ...
-      }
-    case .failure(let error): 
-      ...
+switch submitted {
+case .success(let response):
+  for result in response.credentialResponses {
+    switch result {
+    case .issued(_, let credential, let notificationId, _):
+      ... // see "Reading issued credentials" below
+    case .deferred(let transactionId, let interval):
+      ... // poll with requestDeferredCredential after `interval`
     }
+  }
+case .invalidProof(let errorDescription):
+  ...
+case .failed(let error):
+  ...
+}
+```
+
+#### Reading issued credentials
+
+The `Credential` held by `.issued` (and by `DeferredCredentialIssuanceResponse.issued`) depends on the shape
+of the issuer's response:
+
+- `.json(array)`: an OpenID4VCI 1.0 response (`{"credentials": [{"credential": ...}, ...]}`). The whole
+  `credentials` array is returned in a single `.issued`, so for a batch request expect one `.issued` holding
+  all the credentials. Each element's `credential` member is the issued credential, usually a string
+  (SD-JWT VC, base64url-encoded mdoc).
+- `.string(value)`: a pre-1.0 response that carries a single `credential` member.
+
+```swift
+func credentials(from credential: Credential) -> [String] {
+  switch credential {
+  case .string(let value):
+    return [value]
+  case .json(let json):
+    return json.arrayValue.compactMap { $0["credential"].string }
+  }
 }
 ```
 
