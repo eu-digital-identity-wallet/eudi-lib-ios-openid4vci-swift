@@ -455,9 +455,36 @@ public actor Issuer: IssuerType {
     requestPayload: IssuanceRequestPayload,
     responseEncryptionSpecProvider: @Sendable (_ issuerResponseEncryptionMetadata: CredentialResponseEncryption) -> IssuanceResponseEncryptionSpec?
   ) async throws -> SubmittedRequest {
-    
+
     let encryptionSpec = try encryptionSpec()
-    
+
+    do {
+      return try await placeCredentialRequest(
+        request: request,
+        bindingKeys: bindingKeys,
+        requestPayload: requestPayload,
+        encryptionSpec: encryptionSpec,
+        responseEncryptionSpecProvider: responseEncryptionSpecProvider
+      )
+    } catch CredentialIssuanceError.invalidNonce where nonceEndpointClient != nil {
+      // OpenID4VCI 1.0 section 8.3.1.2: retry once with a fresh c_nonce and new proofs.
+      return try await placeCredentialRequest(
+        request: request,
+        bindingKeys: bindingKeys,
+        requestPayload: requestPayload,
+        encryptionSpec: encryptionSpec,
+        responseEncryptionSpecProvider: responseEncryptionSpecProvider
+      )
+    }
+  }
+
+  private func placeCredentialRequest(
+    request: AuthorizedRequest,
+    bindingKeys: [BindingKey],
+    requestPayload: IssuanceRequestPayload,
+    encryptionSpec: EncryptionSpec?,
+    responseEncryptionSpecProvider: (_ issuerResponseEncryptionMetadata: CredentialResponseEncryption) -> IssuanceResponseEncryptionSpec?
+  ) async throws -> SubmittedRequest {
     switch requestPayload {
     case .identifierBased(
       let credentialConfigurationIdentifier,

@@ -45,6 +45,10 @@ public extension GenericErrorResponse {
       return .invalidProof(
         errorDescription: errorDescription
       )
+    case "invalid_nonce":
+      return .invalidNonce(
+        errorDescription: errorDescription
+      )
     case "issuance_pending":
       return .deferredCredentialIssuancePending(interval: interval)
     case "invalid_token": return .invalidToken
