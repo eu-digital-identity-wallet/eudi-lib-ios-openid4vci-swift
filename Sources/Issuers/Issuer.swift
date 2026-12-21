@@ -230,7 +230,10 @@ public actor Issuer: IssuerType {
     )
 
     if let nonceEndpoint = issuerMetadata.nonceEndpoint {
-      nonceEndpointClient = NonceEndpointClient(nonceEndpoint: nonceEndpoint)
+      nonceEndpointClient = NonceEndpointClient(
+        poster: Poster(session: session),
+        nonceEndpoint: nonceEndpoint
+      )
     } else {
       nonceEndpointClient = nil
     }
