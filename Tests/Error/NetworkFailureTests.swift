@@ -186,6 +186,18 @@ final class NetworkFailureTests: XCTestCase {
 
   // MARK: - Poster
 
+  func testPost_When2xxWithEmptyBody_ReturnsEmptyResponse() async {
+    for statusCode in [204, 200] {
+      let poster = Poster(session: StatusNetworking(statusCode: statusCode, body: ""))
+
+      let result: Result<ResponseWithHeaders<EmptyResponse>, Error> = await poster.post(request: URLRequest(url: url))
+
+      guard case .success = result else {
+        return XCTFail("Expected success for \(statusCode), got \(result)")
+      }
+    }
+  }
+
   func testPost_When5xx_ReturnsInvalidStatusCodeWithBody() async {
     let poster = Poster(session: StatusNetworking(statusCode: 503))
 
