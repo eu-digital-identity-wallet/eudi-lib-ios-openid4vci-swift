@@ -174,6 +174,12 @@ public struct Poster: PostingType {
         return .failure(PostError.invalidStatusCode(request.url, statusCode, data))
       }
       
+      if data.isEmpty,
+         statusCode.isWithinRange(HTTPStatusCode.ok...HTTPStatusCode.imUsed),
+         let empty = EmptyResponse() as? Response {
+        return .success(.init(headers: headers, body: empty))
+      }
+
       do {
         let object = try JSONDecoder().decode(Response.self, from: data)
         return .success(
